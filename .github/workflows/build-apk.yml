@@ -30,6 +30,10 @@ on:
         description: "Bật Play Integrity thật (-PuseIntegrity=true): app chứng thực thiết bị với máy chủ khi máy chủ đòi (403 integrity_required)"
         type: boolean
         default: false
+      use_litert:
+        description: "R53: Build với LiteRT CompiledModel (GPU / NPU trung lập hãng cho phóng to AI; kèm model .tflite ~2,5 MB). Bật CÙNG use_all — một cách chọn cho MỌI hãng chip (không cần use_qnn). Ứng dụng tự đo CPU / GPU / NNAPI trên máy và chỉ dùng bộ nhanh hơn mà cho kết quả khớp CPU (Cài đặt → Tăng tốc phần cứng)"
+        type: boolean
+        default: false
       integrity_cloud_project:
         description: "Số dự án Google Cloud (chỉ chữ số) cho Play Integrity; trống = chưa cấu hình"
         type: string
@@ -245,6 +249,23 @@ jobs:
           } > /tmp/real_litertlm_summary.md || true
           cat /tmp/real_litertlm_summary.md | tee -a "$GITHUB_STEP_SUMMARY"
           if grep -q "TẤT CẢ ĐẠT" /tmp/real_litertlm_summary.md; then echo "LiteRT-LM thật: đạt"; else echo "::warning title=LiteRT-LM thật::bài kiểm với mã nguồn thật không đạt hoặc không chạy được - xem Summary"; exit 1; fi
+      - name: Kiểm tích hợp LiteRT (GPU / NPU) với MÃ NGUỒN THẬT của google-ai-edge/LiteRT (không chặn)
+        # R53: app/src/litertReal (LiteRtBackend) gọi Environment.create / CompiledModel.create / TensorBuffer.writeFloat... Bước này lấy mã Kotlin chính chủ của LiteRT
+        # (v2.3.0 = bản mẫu chính thức dùng; v2.4.0 = bản mới nhất) từ GitHub và biên dịch cùng với tích hợp — bắt lệch chữ ký API TRƯỚC khi chạy Gradle. Không chặn.
+        if: ${{ hashFiles('tools/jvm_check/real_litert/check_real_litert.sh') != '' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          {
+            echo "### Kiểm LiteRT (GPU / NPU) với mã nguồn thật"
+            echo '```'
+            for tag in v2.3.0 v2.4.0; do
+              REAL_LRT_WORK="/tmp/real_litert_$tag" bash tools/jvm_check/real_litert/check_real_litert.sh "$tag" 2>&1 | tail -6
+            done
+            echo '```'
+          } > /tmp/real_litert_summary.md || true
+          cat /tmp/real_litert_summary.md | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$(grep -c 'BIÊN DỊCH ĐẠT' /tmp/real_litert_summary.md)" -ge 1 ]; then echo "LiteRT thật: đạt"; else echo "::warning title=LiteRT thật::biên dịch với mã nguồn thật không đạt hoặc không chạy được - xem Summary của job; bản dựng bật use_litert có thể đỏ"; fi
       - name: Biên dịch app với AAR THẬT của Play Billing / Play Integrity / LiteRT-LM (không chặn)
         # R41: sandbox của Claude không tải được AAR (Maven bị chặn) nên chưa từng biên dịch adapter với thư viện thật. Runner GitHub tải được:
         # bước này lấy classes.jar thật từ Google Maven / Maven Central, biên dịch CẢ DỰ ÁN với chúng thay cho stub (vài phút, không cần Gradle),
@@ -323,7 +344,7 @@ jobs:
     env:
       PLAY_RELEASE: ${{ github.event.inputs.play_release || 'false' }}
       # cùng cờ -P với bước build (dùng cho bước in phiên bản thư viện)
-      PFLAGS: -PuseQnn=${{ github.event.inputs.use_qnn || 'false' }} -PuseBilling=${{ (github.event.inputs.use_billing == 'true' || github.event.inputs.use_all == 'true') && 'true' || 'false' }}${{ vars.BILLING_VERSION != '' && format(' -PbillingVersion={0}', vars.BILLING_VERSION) || '' }} -PuseLiteRtLm=${{ (github.event.inputs.use_litertlm == 'true' || github.event.inputs.use_all == 'true') && 'true' || 'false' }}${{ github.event.inputs.litertlm_version != '' && format(' -PlitertlmVersion={0}', github.event.inputs.litertlm_version) || '' }} -PuseIntegrity=${{ (github.event.inputs.use_integrity == 'true' || github.event.inputs.use_all == 'true') && 'true' || 'false' }}${{ github.event.inputs.integrity_cloud_project != '' && format(' -PintegrityCloudProject={0}', github.event.inputs.integrity_cloud_project) || '' }}${{ github.event.inputs.play_release == 'true' && ' -PplayRelease=true' || '' }}
+      PFLAGS: -PuseQnn=${{ github.event.inputs.use_qnn || 'false' }} -PuseLiteRt=${{ github.event.inputs.use_litert || 'false' }} -PuseBilling=${{ (github.event.inputs.use_billing == 'true' || github.event.inputs.use_all == 'true') && 'true' || 'false' }}${{ vars.BILLING_VERSION != '' && format(' -PbillingVersion={0}', vars.BILLING_VERSION) || '' }} -PuseLiteRtLm=${{ (github.event.inputs.use_litertlm == 'true' || github.event.inputs.use_all == 'true') && 'true' || 'false' }}${{ github.event.inputs.litertlm_version != '' && format(' -PlitertlmVersion={0}', github.event.inputs.litertlm_version) || '' }} -PuseIntegrity=${{ (github.event.inputs.use_integrity == 'true' || github.event.inputs.use_all == 'true') && 'true' || 'false' }}${{ github.event.inputs.integrity_cloud_project != '' && format(' -PintegrityCloudProject={0}', github.event.inputs.integrity_cloud_project) || '' }}${{ github.event.inputs.play_release == 'true' && ' -PplayRelease=true' || '' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -411,7 +432,7 @@ jobs:
         run: python3 tools/pick_litertlm_version.py
 
       - name: Build debug APK
-        run: gradle :app:assembleDebug --build-cache --stacktrace -PuseQnn=${{ github.event.inputs.use_qnn || 'false' }} -PuseBilling=${{ (github.event.inputs.use_billing == 'true' || github.event.inputs.use_all == 'true') && 'true' || 'false' }}${{ vars.BILLING_VERSION != '' && format(' -PbillingVersion={0}', vars.BILLING_VERSION) || '' }} -PuseLiteRtLm=${{ (github.event.inputs.use_litertlm == 'true' || github.event.inputs.use_all == 'true') && 'true' || 'false' }}${{ github.event.inputs.litertlm_version != '' && format(' -PlitertlmVersion={0}', github.event.inputs.litertlm_version) || '' }} -PuseIntegrity=${{ (github.event.inputs.use_integrity == 'true' || github.event.inputs.use_all == 'true') && 'true' || 'false' }}${{ github.event.inputs.integrity_cloud_project != '' && format(' -PintegrityCloudProject={0}', github.event.inputs.integrity_cloud_project) || '' }} -PversionCode=${{ github.run_number }}${{ github.event.inputs.play_release == 'true' && ' -PplayRelease=true' || '' }}
+        run: gradle :app:assembleDebug --build-cache --stacktrace -PuseQnn=${{ github.event.inputs.use_qnn || 'false' }} -PuseLiteRt=${{ github.event.inputs.use_litert || 'false' }} -PuseBilling=${{ (github.event.inputs.use_billing == 'true' || github.event.inputs.use_all == 'true') && 'true' || 'false' }}${{ vars.BILLING_VERSION != '' && format(' -PbillingVersion={0}', vars.BILLING_VERSION) || '' }} -PuseLiteRtLm=${{ (github.event.inputs.use_litertlm == 'true' || github.event.inputs.use_all == 'true') && 'true' || 'false' }}${{ github.event.inputs.litertlm_version != '' && format(' -PlitertlmVersion={0}', github.event.inputs.litertlm_version) || '' }} -PuseIntegrity=${{ (github.event.inputs.use_integrity == 'true' || github.event.inputs.use_all == 'true') && 'true' || 'false' }}${{ github.event.inputs.integrity_cloud_project != '' && format(' -PintegrityCloudProject={0}', github.event.inputs.integrity_cloud_project) || '' }} -PversionCode=${{ github.run_number }}${{ github.event.inputs.play_release == 'true' && ' -PplayRelease=true' || '' }}
 
       # R31: Google Play chặn bản cập nhật có thư viện native căn chỉnh 4 KB (hạn 01/02/2027). Không chặn APK tester, chỉ báo vào Summary.
       - name: Kiểm tra căn chỉnh 16 KB của thư viện native trong APK
@@ -451,7 +472,7 @@ jobs:
             # R49: lỗi Compose "makeComposableAnnotation" (NPE) = androidx.compose.runtime.Composable không có trên classpath BIÊN DỊCH => in classpath biên dịch + ai kéo runtime
             echo "### Classpath BIÊN DỊCH (debugCompileClasspath): các tệp compose / lifecycle / core / litertlm"
             echo '```'
-            gradle :app:printCompileClasspath -q $PFLAGS 2>&1 | grep -i -E 'compose|lifecycle|core-|litertlm|annotation|kotlin|coroutines|gson|billing|integrity|onnxruntime|activity|savedstate' | head -120
+            gradle :app:printCompileClasspath -q $PFLAGS 2>&1 | grep -i -E 'compose|lifecycle|core-|litert|annotation|kotlin|coroutines|gson|billing|integrity|onnxruntime|activity|savedstate' | head -120
             echo '```'
             echo "#### dependencyInsight androidx.compose.runtime:runtime (debugCompileClasspath)"
             echo '```'
@@ -463,7 +484,7 @@ jobs:
       # bật cờ tùy chọn mà đỏ, nó biên dịch Kotlin lần lượt với từng cờ RIÊNG rồi ghi vào Summary cờ nào xanh / cờ nào đỏ (kèm dòng lỗi đầu tiên) -
       # đó là dữ liệu để sửa đúng chỗ ở lượt sau. Chỉ chạy khi lỗi, không chặn, tối đa 25 phút.
       - name: Bisect - cờ tùy chọn nào làm biên dịch Kotlin hỏng (R50)
-        if: ${{ failure() && (github.event.inputs.use_all == 'true' || github.event.inputs.use_billing == 'true' || github.event.inputs.use_litertlm == 'true' || github.event.inputs.use_integrity == 'true' || github.event.inputs.use_qnn == 'true') }}
+        if: ${{ failure() && (github.event.inputs.use_all == 'true' || github.event.inputs.use_billing == 'true' || github.event.inputs.use_litertlm == 'true' || github.event.inputs.use_integrity == 'true' || github.event.inputs.use_qnn == 'true' || github.event.inputs.use_litert == 'true') }}
         continue-on-error: true
         timeout-minutes: 25
         run: |
@@ -472,7 +493,7 @@ jobs:
             echo ""
             echo "| cờ | kết quả |"
             echo "|---|---|"
-            for f in none useQnn useBilling useLiteRtLm useIntegrity; do
+            for f in none useQnn useBilling useLiteRtLm useIntegrity useLiteRt; do
               args=""
               if [ "$f" != "none" ]; then args="-P$f=true"; fi
               if gradle :app:compileDebugKotlin --build-cache -q $args -PversionCode=${{ github.run_number }} > "/tmp/bisect_$f.log" 2>&1; then
